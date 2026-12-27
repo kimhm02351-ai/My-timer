@@ -40,7 +40,7 @@ button.b{flex:1;min-height:44px;border:2px solid var(--ink);border-radius:13px;b
 .mini~#bar.on{display:flex;gap:4px}
 #bar button{flex:1;min-height:46px;border:0;border-radius:9px;background:none;color:var(--face);font:inherit;font-weight:600;font-size:16px;padding:0 2px;white-space:nowrap;cursor:pointer}
 #bar button:focus-visible{outline:2px solid var(--face)}
-#pv{position:fixed;left:0;bottom:0;width:2px;height:2px;opacity:.01;pointer-events:none}
+#pv{position:fixed;background:var(--bg);z-index:1}#pv[hidden]{display:block;visibility:hidden;pointer-events:none}
 </style></head><body>
 <div id="app">
 <button id="stage"><canvas id="cv"></canvas></button>
@@ -53,7 +53,7 @@ button.b{flex:1;min-height:44px;border:2px solid var(--ink);border-radius:13px;b
 </section>
 </div>
 <div id="bar"><button data-a="less">−1분</button><button data-a="toggle">시작</button><button data-a="stop">정지</button><button data-a="more">+1분</button></div>
-<video id="pv" playsinline muted aria-hidden="true" tabindex="-1"></video>
+<video id="pv" playsinline controls preload="auto" hidden></video>
 <script>{
 const $=i=>document.getElementById(i),root=document.documentElement,app=$('app'),MIN=60000;
 const COLORS={
@@ -101,12 +101,9 @@ function dial(x,S,ms,bare){
 }
 
 const cv=$('cv'),cx=cv.getContext('2d');let size=300,bare=false,shown='';
-const pc=document.createElement('canvas');pc.width=pc.height=480;const px=pc.getContext('2d');
-let live=false;
 function paint(){
   const ms=remain();
   dial(cx,cv.width,ms,bare);
-  if(live)dial(px,480,ms,true);
   const l=Math.ceil(ms/MIN)+'분 남음';if(l!==shown){shown=l;$('stage').setAttribute('aria-label',l+(app.classList.contains('mini')?', 누르면 조작 버튼 표시':''))}
 }
 function layout(){
@@ -117,6 +114,7 @@ function layout(){
   const d=Math.min(3,devicePixelRatio||1);
   cv.width=cv.height=Math.round(size*d);cv.style.width=cv.style.height=size+'px';
   shown='';paint();
+  const b=$('stage').getBoundingClientRect();Object.assign($('pv').style,{left:b.left+'px',top:b.top+'px',width:b.width+'px',height:b.height+'px'});
 }
 addEventListener('resize',layout);
 
@@ -131,9 +129,11 @@ function ui(){
   for(const b of document.querySelectorAll('[data-a=toggle]'))b.textContent=mode==='run'?'일시정지':mode==='pause'?'이어서':'시작';
   save();paint();
 }
-function setMin(n){m=Math.min(60,Math.max(1,n));mode='idle';left=m*MIN;unlockScreen();say('');ui()}
+function setMin(n){closeVid();m=Math.min(60,Math.max(1,n));mode='idle';left=m*MIN;unlockScreen();say('');ui()}
 function toggle(){
   sound();say('');
+  if(vid&&mode==='done')closeVid();
+  if(vid){v.paused?v.play().catch(()=>{}):v.pause();return}
   if(mode==='run'){left=remain();mode='pause';unlockScreen()}
   else{if(mode==='done')left=m*MIN;end=Date.now()+left;mode='run';lockScreen()}
   ui();bar(true);
@@ -143,7 +143,7 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-a]');if(b)
 $('less').onclick=act.less;$('more').onclick=act.more;
 $('range').oninput=e=>setMin(+e.target.value);
 $('mins').onclick=e=>{const b=e.target.closest('button');if(b)setMin(+b.dataset.v)};
-$('colors').onclick=e=>{const b=e.target.closest('button');if(b){c=b.dataset.v;ui()}};
+$('colors').onclick=e=>{const b=e.target.closest('button');if(b){closeVid();c=b.dataset.v;ui();src()}};
 $('stage').onclick=()=>{if(app.classList.contains('mini'))bar(!$('bar').classList.contains('on'))};
 
 // Sound. The first tap unlocks it; 'playback' lets the bell ring with the ringer off.
@@ -169,35 +169,56 @@ async function lockScreen(){try{wl=await navigator.wakeLock?.request('screen');i
 function unlockScreen(){wl?.release?.().catch(()=>{});wl=null}
 document.addEventListener('visibilitychange',()=>{if(!document.hidden){tick();if(mode==='run')lockScreen()}});
 
-// PIP: the drawn canvas is sent to a video as a live stream.
-const v=$('pv');let hum;
+// PIP: Safari floats only real video files, and pauses the page behind other apps. So PIP plays a
+// 60-minute video of the same dial from the point that matches the time left. While it is up, the
+// video is the clock and the page follows it.
+const v=$('pv');let vid=false,own=false;
 const inPip=()=>document.pictureInPictureElement===v||v.webkitPresentationMode==='picture-in-picture';
-const noPip='이 브라우저에서는 PIP를 띄울 수 없어요. 창을 작게 줄여서 써 주세요.';
-$('pip').onclick=async()=>{
+function src(){v.src=`pip_${c}.mp4`;v.load()}
+function float(){
+  if(v.webkitSupportsPresentationMode?.('picture-in-picture'))v.webkitSetPresentationMode('picture-in-picture');
+  else v.requestPictureInPicture?.().catch(()=>{});
+}
+function closeVid(){
+  if(!vid)return;
+  follow();vid=false;own=true;v.pause();
+  if(inPip())v.webkitSetPresentationMode?v.webkitSetPresentationMode('inline'):document.exitPictureInPicture().catch(()=>{});
+  v.hidden=true;$('pip').textContent='PIP';say('');
+}
+function follow(){
+  const l=Math.max(0,3600-v.currentTime)*1000;
+  if(mode==='run')end=Date.now()+l;else if(mode==='pause')left=l;
+}
+$('pip').onclick=()=>{
+  if(vid){closeVid();ui();return}
   sound();
-  try{
-    if(inPip()){v.webkitSetPresentationMode&&!document.exitPictureInPicture?v.webkitSetPresentationMode('inline'):await document.exitPictureInPicture();return}
-    if(!pc.captureStream)throw 0;
-    live=true;paint();
-    if(!v.srcObject)v.srcObject=pc.captureStream(10);
-    const p=v.play();
-    if(v.readyState<1)await new Promise((ok,no)=>{v.addEventListener('loadedmetadata',ok,{once:true});setTimeout(no,3000)});
-    await p;
-    if(v.requestPictureInPicture)await v.requestPictureInPicture();
-    else if(v.webkitSupportsPresentationMode?.('picture-in-picture'))v.webkitSetPresentationMode('picture-in-picture');
-    else throw 0;
-    // A sound too quiet to hear, so the browser has a reason to keep the page awake.
-    if(ac&&!hum){hum=ac.createOscillator();const g=ac.createGain();g.gain.value=.0002;hum.frequency.value=40;hum.connect(g).connect(ac.destination);hum.start()}
-    say('책 앱으로 옮긴 뒤에도 숫자가 계속 줄어드는지 확인해 보세요.');
-  }catch{live=inPip();say(live?'':'PIP가 안 떴어요. 한 번 더 눌러 보고, 그래도 안 되면 창을 작게 줄여서 써 주세요.');if(!pc.captureStream)say(noPip)}
+  if(mode==='done')left=m*MIN;
+  const at=3600-(mode==='run'?remain():left)/1000+.05;
+  own=false;vid=true;v.hidden=false;$('pip').textContent='닫기';
+  const go=()=>{v.currentTime=at;v.play().catch(()=>say('영상의 재생 버튼을 눌러 주세요.'));float()};
+  // Both calls must happen inside the tap, or Safari refuses them.
+  if(v.readyState>0)go();else{v.play().catch(()=>{});v.addEventListener('loadedmetadata',go,{once:true})}
+  if(mode!=='run'){mode='run';end=Date.now()+(3600-at)*1000}
+  ui();say('작은 창이 안 뜨면 영상을 한 번 누르고 PIP 아이콘을 눌러 주세요.');
 };
-const pipEnd=()=>{if(inPip())return;live=false;hum?.stop();hum=null;say('')};
-v.addEventListener('leavepictureinpicture',()=>setTimeout(pipEnd));v.addEventListener('webkitpresentationmodechanged',pipEnd);
+v.addEventListener('play',()=>{if(vid&&mode!=='run'){mode='run';follow();ui()}});
+v.addEventListener('pause',()=>{if(vid&&!own&&!v.ended&&mode==='run'){left=Math.max(0,3600-v.currentTime)*1000;mode='pause';ui()}});
+v.addEventListener('error',()=>{if(vid){closeVid();ui();say('PIP 영상을 불러오지 못했어요. pip 영상 파일 3개가 함께 올라갔는지 확인해 주세요.')}});
+const moved=()=>{if(vid&&!inPip()){closeVid();ui()}else if(vid)say('')};
+v.addEventListener('leavepictureinpicture',()=>setTimeout(moved));v.addEventListener('enterpictureinpicture',()=>say(''));
+v.addEventListener('webkitpresentationmodechanged',moved);
 
 function tick(){
+  if(vid){
+    // The video rings its own bell from 60:00 on.
+    if(v.readyState>0&&!v.seeking&&v.currentTime>=3600){if(mode!=='done'){mode='done';left=0;ui();bar(true);say('시간이 다 됐어요.')}return}
+    if(v.readyState>0&&!v.seeking&&!v.paused)follow();
+    paint();return;
+  }
   if(mode==='run'&&Date.now()>=end){mode='done';left=0;unlockScreen();ui();bell();bar(true);say('시간이 다 됐어요.')}
-  else if(mode==='run'||live)paint();
+  else if(mode==='run')paint();
 }
+src();
 setInterval(tick,200);
 layout();ui();bar(mode!=='run');
 }</script>
